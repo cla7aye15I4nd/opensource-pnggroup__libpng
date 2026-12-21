@@ -773,6 +773,150 @@ test_plte_palette_sync(void)
    return 0;
 }
 
+#if defined(PNG_READ_pHYs_SUPPORTED) && defined(PNG_WRITE_pHYs_SUPPORTED)
+/* Test: the reader ignores a pHYs chunk with values outside the range
+ * that the PNG specification allows.
+ */
+static const struct
+{
+   png_uint_32 res_x;
+   png_uint_32 res_y;
+   int unit_type;
+   int valid;
+} phys_cases[] =
+{
+   { 2835, 2835, PNG_RESOLUTION_METER, 1 },
+   { PNG_UINT_31_MAX, 1, PNG_RESOLUTION_UNKNOWN, 1 },
+   /* Values above 2^31-1, unit specifiers other than 0 and 1. */
+   { 0x80000000U, 2835, PNG_RESOLUTION_METER, 0 },
+   { 2835, 0xffffffffU, PNG_RESOLUTION_UNKNOWN, 0 },
+   { 2835, 2835, PNG_RESOLUTION_LAST, 0 },
+   { 2835, 2835, 255, 0 }
+};
+
+static void PNGCBAPI
+phys_warning(png_structp png_ptr, png_const_charp message)
+{
+   (void)png_ptr;
+   (void)message;
+}
+
+/* Return 1 if the reader stores the pHYs chunk of the given case, 0 if it
+ * ignores it, and -1 if the case cannot run.
+ */
+static int
+phys_read_back(int index)
+{
+   mem_buf buf;
+   png_structp png_ptr;
+   png_infop info_ptr;
+   png_byte row[1];
+   int stored;
+
+   buf.len = 0;
+   buf.pos = 0;
+
+   png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING,
+       NULL, NULL, phys_warning);
+   if (png_ptr == NULL)
+   {
+      fprintf(stderr, "pnggetset: png_create_write_struct failed\n");
+      return -1;
+   }
+
+   info_ptr = png_create_info_struct(png_ptr);
+   if (info_ptr == NULL)
+   {
+      fprintf(stderr, "pnggetset: png_create_info_struct failed\n");
+      png_destroy_write_struct(&png_ptr, NULL);
+      return -1;
+   }
+
+   if (setjmp(png_jmpbuf(png_ptr)))
+   {
+      fprintf(stderr, "pnggetset: libpng error in phys_read_back (write)\n");
+      png_destroy_write_struct(&png_ptr, &info_ptr);
+      return -1;
+   }
+
+   png_set_write_fn(png_ptr, &buf, mem_write, mem_flush);
+   png_set_IHDR(png_ptr, info_ptr, 1, 1, 8, PNG_COLOR_TYPE_GRAY,
+       PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE,
+       PNG_FILTER_TYPE_BASE);
+   png_set_pHYs(png_ptr, info_ptr, phys_cases[index].res_x,
+       phys_cases[index].res_y, phys_cases[index].unit_type);
+   png_write_info(png_ptr, info_ptr);
+
+   row[0] = 0;
+   png_write_row(png_ptr, row);
+   png_write_end(png_ptr, info_ptr);
+   png_destroy_write_struct(&png_ptr, &info_ptr);
+
+   png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING,
+       NULL, NULL, phys_warning);
+   if (png_ptr == NULL)
+   {
+      fprintf(stderr, "pnggetset: png_create_read_struct failed\n");
+      return -1;
+   }
+
+   info_ptr = png_create_info_struct(png_ptr);
+   if (info_ptr == NULL)
+   {
+      fprintf(stderr, "pnggetset: png_create_info_struct failed\n");
+      png_destroy_read_struct(&png_ptr, NULL, NULL);
+      return -1;
+   }
+
+   if (setjmp(png_jmpbuf(png_ptr)))
+   {
+      fprintf(stderr, "pnggetset: libpng error in phys_read_back (read)\n");
+      png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+      return -1;
+   }
+
+#ifdef PNG_BENIGN_ERRORS_SUPPORTED
+   png_set_benign_errors(png_ptr, 1);
+#endif
+   png_set_read_fn(png_ptr, &buf, mem_read);
+   png_read_info(png_ptr, info_ptr);
+
+   stored = png_get_valid(png_ptr, info_ptr, PNG_INFO_pHYs) != 0;
+
+   png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+   return stored;
+}
+
+static int
+test_phys_values(void)
+{
+   int index;
+   int result = 0;
+
+   for (index = 0;
+        index < (int)(sizeof phys_cases / sizeof phys_cases[0]);
+        index++)
+   {
+      int stored = phys_read_back(index);
+
+      if (stored < 0)
+         return 1;
+
+      if (stored != phys_cases[index].valid)
+      {
+         fprintf(stderr, "pnggetset: pHYs(%lu, %lu, %d) %s\n",
+             (unsigned long)phys_cases[index].res_x,
+             (unsigned long)phys_cases[index].res_y,
+             phys_cases[index].unit_type,
+             stored != 0 ? "accepted" : "rejected");
+         result = 1;
+      }
+   }
+
+   return result;
+}
+#endif /* PNG_READ_pHYs_SUPPORTED && PNG_WRITE_pHYs_SUPPORTED */
+
 #ifdef PNG_READ_QUANTIZE_SUPPORTED
 /* Test: png_set_quantize rejects palette arguments outside its limits. */
 #define QUANTIZE_NCOLORS 300
@@ -994,6 +1138,18 @@ main(void)
    }
    else
       printf("PASS\n");
+
+#if defined(PNG_READ_pHYs_SUPPORTED) && defined(PNG_WRITE_pHYs_SUPPORTED)
+   printf("Testing pHYs value checks... ");
+   fflush(stdout);
+   if (test_phys_values() != 0)
+   {
+      printf("FAIL\n");
+      result = 1;
+   }
+   else
+      printf("PASS\n");
+#endif
 
 #ifdef PNG_READ_QUANTIZE_SUPPORTED
    printf("Testing png_set_quantize argument checks... ");

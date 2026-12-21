@@ -2085,6 +2085,14 @@ png_handle_pHYs(png_struct *png_ptr, png_info *info_ptr, png_uint_32 length)
    res_x = png_get_uint_32(buf);
    res_y = png_get_uint_32(buf + 4);
    unit_type = buf[8];
+
+   if (res_x > PNG_UINT_31_MAX || res_y > PNG_UINT_31_MAX ||
+       unit_type >= PNG_RESOLUTION_LAST)
+   {
+      png_chunk_benign_error(png_ptr, "invalid");
+      return handled_error;
+   }
+
    png_set_pHYs(png_ptr, info_ptr, res_x, res_y, unit_type);
    return handled_ok;
    PNG_UNUSED(length)
